@@ -8,6 +8,20 @@ import (
 	"go02-neighbor-help/internal/model"
 )
 
+// cloneReview 返回 r 的深拷贝。Review 中只有 Tags 是引用类型切片，复制结构体
+// 只会复制切片头部，底层数组仍与原值共享；调用方对返回值 Tags 的就地修改会经由
+// 共享底层数组回写到存储内部状态，导致重新查询时标签被篡改、甚至出现与星级不匹配
+// 的非法标签。因此存入与返回前都必须复制一份 Tags 底层数组，隔离存储内部状态。
+func cloneReview(r model.Review) model.Review {
+	if r.Tags == nil {
+		return r
+	}
+	tags := make([]string, len(r.Tags))
+	copy(tags, r.Tags)
+	r.Tags = tags
+	return r
+}
+
 func (s *MemoryStore) CreateReview(ctx context.Context, r model.Review) (model.Review, error) {
 	if err := ctx.Err(); err != nil {
 		return model.Review{}, err
@@ -20,7 +34,7 @@ func (s *MemoryStore) CreateReview(ctx context.Context, r model.Review) (model.R
 	now := s.now()
 	r.ID = s.genID(model.ReviewIDPrefix)
 	r.CreatedAt = now
-	s.reviews[r.ID] = r
+	s.reviews[r.ID] = cloneReview(r)
 	s.reviewIdx[reviewKey(r.TaskID, r.FromUserID)] = r.ID
 	if u, ok := s.users[r.ToUserID]; ok {
 		u.ReviewCount++
@@ -41,7 +55,7 @@ func (s *MemoryStore) CreateReview(ctx context.Context, r model.Review) (model.R
 	}
 	s.mu.Unlock()
 	s.afterWrite()
-	return r, nil
+	return cloneReview(r), nil
 }
 
 // DeleteReview 是 CreateReview 的逆操作：删除评价记录并释放 (task, from) 槽位，
@@ -94,7 +108,7 @@ func (s *MemoryStore) GetReview(ctx context.Context, id string) (model.Review, e
 	if !ok {
 		return model.Review{}, model.ErrNotFound
 	}
-	return r, nil
+	return cloneReview(r), nil
 }
 
 func (s *MemoryStore) GetReviewByTaskFrom(ctx context.Context, taskID, fromUserID string) (model.Review, error) {
@@ -107,7 +121,7 @@ func (s *MemoryStore) GetReviewByTaskFrom(ctx context.Context, taskID, fromUserI
 	if !ok {
 		return model.Review{}, model.ErrNotFound
 	}
-	return s.reviews[id], nil
+	return cloneReview(s.reviews[id]), nil
 }
 
 func (s *MemoryStore) ListReviewsByTask(ctx context.Context, taskID string) ([]model.Review, error) {
@@ -119,7 +133,7 @@ func (s *MemoryStore) ListReviewsByTask(ctx context.Context, taskID string) ([]m
 	out := make([]model.Review, 0)
 	for _, r := range s.reviews {
 		if r.TaskID == taskID {
-			out = append(out, r)
+			out = append(out, cloneReview(r))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
@@ -135,7 +149,7 @@ func (s *MemoryStore) ListReviewsToUser(ctx context.Context, userID string) ([]m
 	out := make([]model.Review, 0)
 	for _, r := range s.reviews {
 		if r.ToUserID == userID && !r.Hidden {
-			out = append(out, r)
+			out = append(out, cloneReview(r))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
@@ -151,10 +165,10 @@ func (s *MemoryStore) UpdateReview(ctx context.Context, r model.Review) (model.R
 		s.mu.Unlock()
 		return model.Review{}, model.ErrNotFound
 	}
-	s.reviews[r.ID] = r
+	s.reviews[r.ID] = cloneReview(r)
 	s.mu.Unlock()
 	s.afterWrite()
-	return r, nil
+	return cloneReview(r), nil
 }
 
 func (s *MemoryStore) CountReviews(ctx context.Context) (count int, sum int, err error) {
